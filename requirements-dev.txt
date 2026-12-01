@@ -1,0 +1,9 @@
+# AegisVision Operator SDK & aegis-op CLI (installed directly from AegisVision main repo)
+git+https://github.com/GuardHer/AegisVision.git#subdirectory=runtime/unified-runtime
+
+# Common operator development & testing dependencies
+pytest>=8.0,<10.0
+pyyaml>=6.0,<7.0
+numpy>=1.26.0,<3.0
+opencv-python-headless>=4.9.0,<5.0
+onnxruntime>=1.18.0,<2.0
