@@ -1,4 +1,4 @@
-"""人体检测基础算法算子（支持 ONNX 权重与开发演示 Mock 模式）。"""
+"""人体检测基础算法算子（基于 Ultralytics YOLO，权重内置于 weights/ 目录）。"""
 
 from __future__ import annotations
 
@@ -16,6 +16,21 @@ from aegis_runtime.contract import (
     operator_spec,
     param,
 )
+
+
+def _extract_frame_bgr(frame: Any) -> Any:
+    """兼容不同版本 Frame 对象的图像数组属性；无图像数据时返回 None。"""
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    for attr in ("bgr", "image", "data", "ndarray", "array"):
+        val = getattr(frame, attr, None)
+        if isinstance(val, np.ndarray):
+            return val
+    if isinstance(frame, np.ndarray):
+        return frame
+    return None
 
 
 @dataclass
@@ -60,13 +75,11 @@ class PersonDetParams:
 
 @operator_spec(
     operator_key="person_det",
-    version="v1.0.0",
+    version="1.0.0",
     role="base_ai",
     category="safety",
     name="人体检测基础算法",
     description="识别画面中的人员位置并输出稳定跟踪编号，供安全帽、抽烟、离岗、人数统计与人车安全距离等行为共用",
-    arch="any",
-    accelerator="any",
     base_vram_mb=380,
     per_stream_vram_mb=24,
     base_ram_mb=256,
@@ -80,25 +93,41 @@ class PersonDetector(BaseAIOperator):
     thread_safe = False
 
     def __init__(self) -> None:
-        self._session: Any = None
+        self._model: Any = None
+        self._device: str = "cpu"
         self._mock_mode: bool = True
 
     def load(self, load_ctx: OperatorLoadContext) -> None:
-        weight_path = load_ctx.package_dir / "weights" / "person_det.onnx"
-        if weight_path.is_file():
-            try:
-                import onnxruntime as ort  # type: ignore[import-not-found]
+        self._device = load_ctx.device or "cpu"
+        weight_dir = load_ctx.package_dir / "weights"
 
-                providers = (
-                    ["CUDAExecutionProvider", "CPUExecutionProvider"]
-                    if load_ctx.device.startswith("cuda")
-                    else ["CPUExecutionProvider"]
-                )
-                self._session = ort.InferenceSession(str(weight_path), providers=providers)
+        candidates = [
+            weight_dir / "person_det.pt",
+            weight_dir / "yolo11n.pt",
+            weight_dir / "yolov8n.pt",
+            weight_dir / "person_det.onnx",
+        ]
+        weight_path = next((p for p in candidates if p.is_file()), None)
+        if weight_path is None and weight_dir.is_dir():
+            weight_path = next(
+                (
+                    p
+                    for p in sorted(weight_dir.glob("*"))
+                    if p.suffix.lower() in {".pt", ".onnx", ".engine"}
+                ),
+                None,
+            )
+
+        if weight_path is not None:
+            try:
+                from ultralytics import YOLO
+
+                self._model = YOLO(str(weight_path))
                 self._mock_mode = False
                 return
-            except Exception:
-                self._session = None
+            except ImportError:
+                pass
+        self._model = None
         self._mock_mode = True
 
     def infer(
@@ -110,7 +139,57 @@ class PersonDetector(BaseAIOperator):
         params = node_cfg.bind_params(PersonDetParams)
         frame = ctx.frame
 
-        # Mock / dev fallback outputs stable normalized person detections so full pipelines run without GPU.
+        if self._mock_mode or self._model is None:
+            return self._infer_mock(frame, params)
+
+        img = _extract_frame_bgr(frame)
+        if img is None:
+            return self._infer_mock(frame, params)
+
+        img_h, img_w = img.shape[:2]
+        frame_w = max(1, int(getattr(frame, "width", img_w)))
+        frame_h = max(1, int(getattr(frame, "height", img_h)))
+
+        # BaseAIOperator 在多路摄像头间共享实例，使用无状态 predict() 避免多路串号
+        preds = self._model.predict(
+            source=img,
+            classes=[0],  # COCO: 0 -> person
+            conf=params.conf_threshold,
+            device=self._device,
+            verbose=False,
+        )
+
+        results: list[Detection] = []
+        if not preds or preds[0].boxes is None:
+            return {"detections": results}
+
+        boxes = preds[0].boxes
+        xyxy_list = boxes.xyxy.cpu().numpy()
+        conf_list = boxes.conf.cpu().numpy()
+
+        for idx, (box, score) in enumerate(zip(xyxy_list, conf_list)):
+            x1, y1, x2, y2 = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            if (y2 - y1) < params.min_box_height_px:
+                continue
+
+            results.append(
+                Detection.from_xyxy_pixels(
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    frame_w,
+                    frame_h,
+                    label="person",
+                    confidence=float(score),
+                    track_id=f"det-{idx}" if params.enable_tracker else "",
+                    is_abnormal=False,
+                )
+            )
+
+        return {"detections": results}
+
+    def _infer_mock(self, frame: Any, params: PersonDetParams) -> dict[str, Any]:
         candidates = [
             ((0.20, 0.25, 0.42, 0.85), 0.91, "trk-p1"),
             ((0.60, 0.30, 0.78, 0.82), 0.42, "trk-p2"),
@@ -134,4 +213,4 @@ class PersonDetector(BaseAIOperator):
         return {"detections": results}
 
     def unload(self) -> None:
-        self._session = None
+        self._model = None

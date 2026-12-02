@@ -42,7 +42,7 @@ class VehicleDetParams:
 
 @operator_spec(
     operator_key="vehicle_det",
-    version="v1.0.0",
+    version="1.0.0",
     role="base_ai",
     category="safety",
     name="叉车与车辆检测基础算法",

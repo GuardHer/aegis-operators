@@ -32,7 +32,7 @@ class PersonVehicleDistParams:
 
 @operator_spec(
     operator_key="person_vehicle_dist",
-    version="v1.0.0",
+    version="1.0.0",
     role="logic",
     category="safety",
     name="人车安全距离逻辑算子",

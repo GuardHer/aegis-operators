@@ -40,7 +40,7 @@ class SmokingClsParams:
 
 @operator_spec(
     operator_key="smoking_cls",
-    version="v1.0.0",
+    version="1.0.0",
     role="task_ai",
     category="behavior",
     name="违规抽烟识别",
