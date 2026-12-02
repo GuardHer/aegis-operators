@@ -175,6 +175,7 @@ class HelmetClassifier(BaseAIOperator):
                     confidence=0.88,
                     track_id=det.track_id,
                     is_abnormal=True,
+                    attributes={"head_crop_ratio": f"{params.head_crop_ratio:.2f}"},
                 )
                 for det in upstream
                 if 0.88 >= params.conf_threshold
@@ -207,6 +208,7 @@ class HelmetClassifier(BaseAIOperator):
                     confidence=score,
                     track_id=det.track_id,
                     is_abnormal=is_abnormal,
+                    attributes={"head_crop_ratio": f"{params.head_crop_ratio:.2f}"},
                 )
             )
 
