@@ -1,0 +1,51 @@
+operator_key: pose_fall_det
+version: 1.0.0
+role: task_ai
+name: 人员跌倒姿态检测
+description: 基于人体检测框提取 COCO-17 关键点骨架并计算躯干倾角，识别人员跌倒异常
+category: safety
+entrypoint: op:PoseFallDetector
+depends_on:
+- operator_key: person_det
+  from_port: detections
+  to_port: persons
+  filter_labels:
+  - person
+resources:
+  base_vram_mb: 280
+  per_stream_vram_mb: 20
+  base_ram_mb: 192
+io_spec:
+  inputs:
+  - name: frame
+    type: image
+  - name: persons
+    type: detections
+    labels:
+    - person
+  outputs:
+  - name: detections
+    type: detections
+    labels:
+    - fall
+    - standing
+params_schema:
+- key: conf_threshold
+  label: 跌倒判定置信度
+  type: number
+  default: 0.55
+  label_en: Fall Confidence Threshold
+  description: 关键点检测置信度达到该阈值才参与跌倒判定
+  min: 0.1
+  max: 0.95
+  step: 0.05
+- key: torso_angle_deg
+  label: 躯干倾斜角阈值（度）
+  type: number
+  default: 50.0
+  label_en: Torso Tilt Angle (deg)
+  description: 肩-髋连线与竖直方向夹角超过该角度判定为跌倒
+  min: 25.0
+  max: 80.0
+  step: 5.0
+  unit: °
