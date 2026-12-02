@@ -16,7 +16,7 @@ pipeline {
         string(
             name: 'TARGET_OPERATORS',
             defaultValue: 'AUTO',
-            description: 'AUTO=自动检测本次变更的算子(首次构建则全量), ALL=全部算子, 或逗号分隔如 helmet_cls,person_det'
+            description: 'AUTO=自动检测本次变更的算子(首次构建则全量), ALL=全部算子, 或逗号分隔如 helmet_cls,person_det 或 task/helmet_cls'
         )
         choice(
             name: 'ARCHIVE_FORMAT',
@@ -65,38 +65,52 @@ docker --version
                         script: '''#!/usr/bin/env bash
 set -euo pipefail
 REQ="${TARGET_OPERATORS:-AUTO}"
-ALL_OPS=$(find operators -mindepth 2 -maxdepth 2 -name operator.yaml | awk -F/ '{print $2}' | sort)
+ALL_DIRS=$(find operators -mindepth 2 -maxdepth 4 -name operator.yaml -exec dirname {} ';' | sed 's|^operators/||' | sort)
 
 if [ "$REQ" = "ALL" ]; then
-    echo "$ALL_OPS" | xargs
+    echo "$ALL_DIRS" | xargs
     exit 0
 fi
 
 if [ "$REQ" != "AUTO" ]; then
-    echo "$REQ" | tr ',' ' ' | xargs
+    MATCHED=""
+    for raw in $(echo "$REQ" | tr ',' ' '); do
+        clean="${raw#operators/}"
+        if [ -f "operators/${clean}/operator.yaml" ]; then
+            MATCHED="${MATCHED} ${clean}"
+        else
+            found=$(echo "$ALL_DIRS" | awk -F/ -v k="$clean" '$NF==k {print $0; exit}')
+            if [ -n "$found" ]; then
+                MATCHED="${MATCHED} ${found}"
+            else
+                echo "ERROR: operator not found: ${raw}" >&2
+                exit 1
+            fi
+        fi
+    done
+    echo "$MATCHED" | xargs
     exit 0
 fi
 
 PREV="${GIT_PREVIOUS_SUCCESSFUL_COMMIT:-}"
 if [ -z "$PREV" ] || ! git cat-file -e "${PREV}^{commit}" 2>/dev/null; then
-    echo "$ALL_OPS" | xargs
+    echo "$ALL_DIRS" | xargs
     exit 0
 fi
 
 CHANGED_FILES=$(git diff --name-only "$PREV" HEAD || true)
-if echo "$CHANGED_FILES" | grep -Eq '^(scripts/|requirements-dev[.]txt|Jenkinsfile)'; then
-    echo "$ALL_OPS" | xargs
+if echo "$CHANGED_FILES" | grep -Eq '^(scripts/|requirements-dev[.]txt|pyproject[.]toml|Jenkinsfile)'; then
+    echo "$ALL_DIRS" | xargs
     exit 0
 fi
 
-CHANGED_OPS=$(echo "$CHANGED_FILES" | awk -F/ '$1=="operators" && NF>=3 {print $2}' | sort -u)
-EXISTING=""
-for op in $CHANGED_OPS; do
-    if [ -f "operators/${op}/operator.yaml" ]; then
-        EXISTING="${EXISTING} ${op}"
+MATCHED=""
+for rel in $ALL_DIRS; do
+    if echo "$CHANGED_FILES" | grep -Fq "operators/${rel}/"; then
+        MATCHED="${MATCHED} ${rel}"
     fi
 done
-echo "$EXISTING" | xargs || true
+echo "$MATCHED" | xargs || true
 ''',
                         returnStdout: true
                     ).trim()
@@ -186,8 +200,15 @@ set -euo pipefail
 VENV_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache/aegis-operators-venv"
 docker run --rm -i --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
-if [ -d tests ]; then
-    "${VENV_DIR}/bin/pytest" tests -v
+TEST_DIRS=""
+for op in ${RESOLVED_OPERATORS}; do
+    if [ -d "operators/${op}/tests" ]; then
+        TEST_DIRS="${TEST_DIRS} operators/${op}/tests"
+    fi
+done
+if [ -n "${TEST_DIRS}" ]; then
+    echo ">>> Running pytest on:${TEST_DIRS}"
+    "${VENV_DIR}/bin/pytest" ${TEST_DIRS} -v
 fi
 for op in ${RESOLVED_OPERATORS}; do
     echo ">>> Mock smoke test: operators/${op}"
