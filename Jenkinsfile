@@ -23,6 +23,16 @@ pipeline {
             choices: ['zip', 'tar.gz'],
             description: '算子归档包格式'
         )
+        string(
+            name: 'SDK_REPO_URL',
+            defaultValue: '',
+            description: 'AegisVision 主仓库地址（留空则自动按同组兄弟仓库推导，将当前仓库 URL 中的 aegis-operators 替换为 AegisVision）'
+        )
+        string(
+            name: 'GIT_CREDENTIALS_ID',
+            defaultValue: 'git-token',
+            description: 'Jenkins 中拉取 Git 仓库所用的凭据 ID（支持 GitLab / 自建 Git 等任意平台）'
+        )
         booleanParam(
             name: 'REFRESH_VENV',
             defaultValue: false,
@@ -36,17 +46,13 @@ pipeline {
     }
 
     environment {
-        REPO_URL     = 'https://github.com/GuardHer/aegis-operators.git'
-        REPO_BRANCH  = 'master'
         PYTHON_IMAGE = 'python:3.11-slim'
     }
 
     stages {
         stage('Checkout') {
             steps {
-                git branch: "${env.REPO_BRANCH}",
-                    credentialsId: 'github-token',
-                    url: "${env.REPO_URL}"
+                checkout scm
                 sh '''#!/usr/bin/env bash
 set -euo pipefail
 echo "=== Tooling Check ==="
@@ -132,9 +138,9 @@ echo "$MATCHED" | xargs || true
             }
             steps {
                 withCredentials([usernamePassword(
-                    credentialsId: 'github-token',
-                    usernameVariable: 'GH_USER',
-                    passwordVariable: 'GH_PASS'
+                    credentialsId: "${params.GIT_CREDENTIALS_ID ?: 'git-token'}",
+                    usernameVariable: 'GIT_USER',
+                    passwordVariable: 'GIT_PASS'
                 )]) {
                     sh '''#!/usr/bin/env bash
 set -euo pipefail
@@ -143,10 +149,16 @@ SDK_DIR="${CACHE_DIR}/aegis-vision-sdk"
 VENV_DIR="${CACHE_DIR}/aegis-operators-venv"
 mkdir -p "${CACHE_DIR}"
 
+RESOLVED_SDK_URL="${SDK_REPO_URL:-}"
+if [ -z "${RESOLVED_SDK_URL}" ]; then
+    ORIGIN_URL=$(git remote get-url origin)
+    RESOLVED_SDK_URL=$(echo "${ORIGIN_URL}" | sed 's|aegis-operators|AegisVision|g')
+fi
+
 if [ "${REFRESH_VENV:-false}" = "true" ] || [ ! -d "${SDK_DIR}/runtime/unified-runtime" ]; then
     rm -rf "${SDK_DIR}"
-    AUTH_B64=$(printf 'x-access-token:%s' "${GH_PASS}" | base64 -w0)
-    git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --filter=blob:none --sparse https://github.com/GuardHer/AegisVision.git "${SDK_DIR}"
+    AUTH_B64=$(printf '%s:%s' "${GIT_USER}" "${GIT_PASS}" | base64 -w0)
+    git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
     git -C "${SDK_DIR}" -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" sparse-checkout set runtime/unified-runtime
 fi
 
