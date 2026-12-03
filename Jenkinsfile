@@ -30,8 +30,8 @@ pipeline {
         )
         string(
             name: 'GIT_CREDENTIALS_ID',
-            defaultValue: 'git-token',
-            description: 'Jenkins 中拉取 Git 仓库所用的凭据 ID（支持 GitLab / 自建 Git 等任意平台）'
+            defaultValue: '',
+            description: 'Jenkins 中拉取 HTTPS Git 仓库所用的凭据 ID（SSH 拉取或免密内网仓库可留空）'
         )
         booleanParam(
             name: 'REFRESH_VENV',
@@ -137,12 +137,9 @@ echo "$MATCHED" | xargs || true
                 expression { env.RESOLVED_OPERATORS?.trim() }
             }
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: "${params.GIT_CREDENTIALS_ID ?: 'git-token'}",
-                    usernameVariable: 'GIT_USER',
-                    passwordVariable: 'GIT_PASS'
-                )]) {
-                    sh '''#!/usr/bin/env bash
+                script {
+                    def runPrep = {
+                        sh '''#!/usr/bin/env bash
 set -euo pipefail
 CACHE_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache"
 SDK_DIR="${CACHE_DIR}/aegis-vision-sdk"
@@ -157,12 +154,19 @@ fi
 
 if [ "${REFRESH_VENV:-false}" = "true" ] || [ ! -d "${SDK_DIR}/runtime/unified-runtime" ]; then
     rm -rf "${SDK_DIR}"
-    AUTH_B64=$(printf '%s:%s' "${GIT_USER}" "${GIT_PASS}" | base64 -w0)
-    git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
-    git -C "${SDK_DIR}" -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" sparse-checkout set runtime/unified-runtime
+    if [ -n "${GIT_USER:-}" ] && [ -n "${GIT_PASS:-}" ] && [[ "${RESOLVED_SDK_URL}" == http* ]]; then
+        AUTH_B64=$(printf '%s:%s' "${GIT_USER}" "${GIT_PASS}" | base64 -w0)
+        git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
+        git -C "${SDK_DIR}" -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" sparse-checkout set runtime/unified-runtime
+    else
+        git clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
+        git -C "${SDK_DIR}" sparse-checkout set runtime/unified-runtime
+    fi
 fi
 
-docker run --rm -i --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${REFRESH_VENV:-false}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+PULL_FLAG=""
+if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${REFRESH_VENV:-false}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 if [ "${REFRESH_VENV}" = "true" ] || [ ! -x "${VENV_DIR}/bin/aegis-op" ]; then
     if [ ! -x "${VENV_DIR}/bin/python" ]; then
@@ -179,6 +183,20 @@ fi
 echo "Python environment ready: ${VENV_DIR}"
 EOF
 '''
+                    }
+
+                    def credId = params.GIT_CREDENTIALS_ID?.trim()
+                    if (credId) {
+                        withCredentials([usernamePassword(
+                            credentialsId: credId,
+                            usernameVariable: 'GIT_USER',
+                            passwordVariable: 'GIT_PASS'
+                        )]) {
+                            runPrep()
+                        }
+                    } else {
+                        runPrep()
+                    }
                 }
             }
         }
