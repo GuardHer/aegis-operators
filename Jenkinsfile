@@ -50,8 +50,8 @@ pipeline {
         )
         string(
             name: 'DOCKER_REGISTRY_MIRROR',
-            defaultValue: '',
-            description: '可选 Docker 镜像加速前缀（留空则走宿主机 daemon.json）'
+            defaultValue: 'docker.1ms.run',
+            description: 'Docker 镜像加速前缀（仅本地无缓存时使用，失败自动回退默认源；留空则走宿主机 daemon.json）'
         )
     }
 
@@ -177,7 +177,7 @@ fi
 MIRROR="${DOCKER_REGISTRY_MIRROR:-}"
 if [ -n "${MIRROR}" ] && [ "${MIRROR%/}" = "${MIRROR}" ]; then MIRROR="${MIRROR}/"; fi
 if ! docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1 && [ -n "${MIRROR}" ]; then
-    docker pull "${MIRROR}${PYTHON_IMAGE}" && docker tag "${MIRROR}${PYTHON_IMAGE}" "${PYTHON_IMAGE}"
+    if docker pull "${MIRROR}${PYTHON_IMAGE}"; then docker tag "${MIRROR}${PYTHON_IMAGE}" "${PYTHON_IMAGE}"; fi
 fi
 PULL_FLAG=""
 if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
