@@ -43,6 +43,16 @@ pipeline {
             defaultValue: false,
             description: '是否安装 ultralytics / onnxruntime / opencv 等重型依赖'
         )
+        string(
+            name: 'PIP_INDEX_URL',
+            defaultValue: 'https://pypi.tuna.tsinghua.edu.cn/simple',
+            description: 'Python PyPI 镜像源地址'
+        )
+        string(
+            name: 'DOCKER_REGISTRY_MIRROR',
+            defaultValue: '',
+            description: '可选 Docker 镜像加速前缀（留空则走宿主机 daemon.json）'
+        )
     }
 
     environment {
@@ -164,9 +174,14 @@ if [ "${REFRESH_VENV:-false}" = "true" ] || [ ! -d "${SDK_DIR}/runtime/unified-r
     fi
 fi
 
+MIRROR="${DOCKER_REGISTRY_MIRROR:-}"
+if [ -n "${MIRROR}" ] && [ "${MIRROR%/}" = "${MIRROR}" ]; then MIRROR="${MIRROR}/"; fi
+if ! docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1 && [ -n "${MIRROR}" ]; then
+    docker pull "${MIRROR}${PYTHON_IMAGE}" && docker tag "${MIRROR}${PYTHON_IMAGE}" "${PYTHON_IMAGE}"
+fi
 PULL_FLAG=""
 if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
-docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${REFRESH_VENV:-false}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_INDEX_URL="${PIP_INDEX_URL}" -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${REFRESH_VENV:-false}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 if [ "${REFRESH_VENV}" = "true" ] || [ ! -x "${VENV_DIR}/bin/aegis-op" ]; then
     if [ ! -x "${VENV_DIR}/bin/python" ]; then
@@ -209,7 +224,9 @@ EOF
                 sh '''#!/usr/bin/env bash
 set -euo pipefail
 VENV_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache/aegis-operators-venv"
-docker run --rm -i --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+PULL_FLAG=""
+if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 for op in ${RESOLVED_OPERATORS}; do
     echo ">>> Validating operators/${op}"
@@ -228,7 +245,9 @@ EOF
                 sh '''#!/usr/bin/env bash
 set -euo pipefail
 VENV_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache/aegis-operators-venv"
-docker run --rm -i --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+PULL_FLAG=""
+if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 TEST_DIRS=""
 for op in ${RESOLVED_OPERATORS}; do
@@ -259,7 +278,9 @@ set -euo pipefail
 VENV_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache/aegis-operators-venv"
 rm -rf dist
 mkdir -p dist
-docker run --rm -i --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+PULL_FLAG=""
+if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 "${VENV_DIR}/bin/python" scripts/pack.py --format "${ARCHIVE_FORMAT}" --out-dir dist ${RESOLVED_OPERATORS}
 EOF
