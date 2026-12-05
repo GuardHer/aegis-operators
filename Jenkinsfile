@@ -197,9 +197,8 @@ if [ "${COMPILE_MODE:-so}" = "so" ] && ! docker image inspect "${BUILDER_IMAGE}"
     echo ">>> Building cached Cython builder image ${BUILDER_IMAGE} (one-time)..."
     docker build -t "${BUILDER_IMAGE}" - <<DOCKERFILE
 FROM ${PYTHON_IMAGE}
-RUN sed -i -E 's|deb\.debian\.org|mirrors.tuna.tsinghua.edu.cn|g; s|security\.debian\.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true && \
-    apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
-    rm -rf /var/lib/apt/lists/*
+RUN sed -i -E 's|deb[.]debian[.]org|mirrors.tuna.tsinghua.edu.cn|g; s|security[.]debian[.]org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 fi
 
