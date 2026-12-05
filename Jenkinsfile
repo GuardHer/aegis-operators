@@ -227,7 +227,7 @@ if [ "${REFRESH_VENV}" = "true" ] || [ ! -x "${VENV_DIR}/bin/aegis-op" ]; then
     fi
     "${VENV_DIR}/bin/pip" install --upgrade pip wheel setuptools cython
     "${VENV_DIR}/bin/pip" install --upgrade pyyaml pytest pydantic
-    "${VENV_DIR}/bin/pip" install --upgrade "${SDK_DIR}/runtime/unified-runtime"
+    "${VENV_DIR}/bin/pip" install --force-reinstall --no-deps "${SDK_DIR}/runtime/unified-runtime"
 fi
 if [ "${INSTALL_HEAVY_ML_DEPS}" = "true" ]; then
     "${VENV_DIR}/bin/pip" install -r requirements-dev.txt
