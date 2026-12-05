@@ -203,7 +203,7 @@ DOCKERFILE
 fi
 
 NEED_SDK_REFRESH="${REFRESH_VENV:-false}"
-if [ "${NEED_SDK_REFRESH}" != "true" ] && [ -x "${VENV_DIR}/bin/python" ]; then
+if [ "${NEED_SDK_REFRESH}" != "true" ] && [ -d "${VENV_DIR}" ]; then
     if ! docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" "${PYTHON_IMAGE}" "${VENV_DIR}/bin/python" -c "import inspect, Cython, setuptools; from aegis_runtime.contract.manifest import pack_operator; assert 'compile_so' in inspect.signature(pack_operator).parameters" >/dev/null 2>&1; then
         echo ">>> Cached SDK or Cython toolchain outdated; auto-refreshing..."
         NEED_SDK_REFRESH="true"
