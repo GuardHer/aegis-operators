@@ -133,6 +133,12 @@ def main(argv: list[str] | None = None) -> int:
         default="aegis-operators-bundle.zip",
         help="Filename for the combined bundle inside --out-dir (default: aegis-operators-bundle.zip)",
     )
+    parser.add_argument(
+        "--compile",
+        choices=["source", "so"],
+        default="source",
+        help="Packaging mode: 'so' compiles business .py modules via Cython to native .so and strips source .py; 'source' packs raw .py (default: source)",
+    )
     args = parser.parse_args(argv)
 
     op_dirs = discover_operators(args.operators or None)
@@ -144,28 +150,35 @@ def main(argv: list[str] | None = None) -> int:
     ext = ".zip" if args.format == "zip" else ".aegisop.tar.gz"
     packed_items: list[dict[str, Any]] = []
 
+    compile_so = args.compile == "so"
     for op_dir in op_dirs:
         if args.gen_manifest:
             generate_manifest_for_dir(op_dir, write=True)
         manifest = validate_operator_dir(op_dir)
         out_path = args.out_dir / f"{manifest.operator_key}_{manifest.version}{ext}"
-        packed, sha = pack_operator(op_dir, out_path)
-        validate_archive(packed)
+        packed, sha = pack_operator(op_dir, out_path, compile_so=compile_so)
+        # Re-read manifest from the packed archive so arch reflects compiled .so target arch.
+        packed_manifest = validate_archive(packed)
         rel = op_dir.relative_to(OPERATORS_DIR).as_posix()
         packed_items.append(
             {
                 "path": packed,
-                "operator_key": manifest.operator_key,
-                "name": manifest.name,
-                "version": manifest.version,
-                "role": manifest.role,
-                "arch": manifest.arch,
-                "accelerator": manifest.accelerator,
+                "operator_key": packed_manifest.operator_key,
+                "name": packed_manifest.name,
+                "version": packed_manifest.version,
+                "role": packed_manifest.role,
+                "arch": packed_manifest.arch,
+                "accelerator": packed_manifest.accelerator,
                 "sha256": sha,
                 "size_bytes": packed.stat().st_size,
             }
         )
-        print(f"OK  {manifest.operator_key}@{manifest.version} ({manifest.role}, {rel}) -> {packed.name}  sha256={sha[:12]}...")
+        mode_tag = "cython-so" if compile_so else "source"
+        print(
+            f"OK  {packed_manifest.operator_key}@{packed_manifest.version} "
+            f"({packed_manifest.role}, {packed_manifest.arch}, {mode_tag}, {rel}) "
+            f"-> {packed.name}  sha256={sha[:12]}..."
+        )
 
     if args.bundle and len(packed_items) >= 2:
         bundle_name = args.bundle_name

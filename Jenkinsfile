@@ -58,10 +58,16 @@ pipeline {
             defaultValue: true,
             description: '打包 ≥ 2 个算子时，额外生成一个一键批量导入合包（aegis-operators-bundle-b<构建号>.zip）'
         )
+        choice(
+            name: 'COMPILE_MODE',
+            choices: ['so', 'source'],
+            description: '算子编译模式：so=Cython 编译为原生 .so（默认，不含 .py 源码）；source=明文 .py 源码'
+        )
     }
 
     environment {
         PYTHON_IMAGE = 'python:3.11-slim'
+        BUILDER_IMAGE = 'aegis-operators-builder:py311'
     }
 
     stages {
@@ -186,13 +192,41 @@ if ! docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1 && [ -n "${MIRROR}" 
 fi
 PULL_FLAG=""
 if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
-docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_INDEX_URL="${PIP_INDEX_URL}" -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${REFRESH_VENV:-false}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+
+if [ "${COMPILE_MODE:-so}" = "so" ] && ! docker image inspect "${BUILDER_IMAGE}" >/dev/null 2>&1; then
+    echo ">>> Building cached Cython builder image ${BUILDER_IMAGE} (one-time)..."
+    docker build -t "${BUILDER_IMAGE}" - <<DOCKERFILE
+FROM ${PYTHON_IMAGE}
+RUN sed -i -E 's|deb\.debian\.org|mirrors.tuna.tsinghua.edu.cn|g; s|security\.debian\.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true && \
+    apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
+    rm -rf /var/lib/apt/lists/*
+DOCKERFILE
+fi
+
+NEED_SDK_REFRESH="${REFRESH_VENV:-false}"
+if [ "${NEED_SDK_REFRESH}" != "true" ] && [ -x "${VENV_DIR}/bin/python" ]; then
+    if ! docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" "${PYTHON_IMAGE}" "${VENV_DIR}/bin/python" -c "import inspect, Cython, setuptools; from aegis_runtime.contract.manifest import pack_operator; assert 'compile_so' in inspect.signature(pack_operator).parameters" >/dev/null 2>&1; then
+        echo ">>> Cached SDK or Cython toolchain outdated; auto-refreshing..."
+        NEED_SDK_REFRESH="true"
+        rm -rf "${SDK_DIR}"
+        if [ -n "${GIT_USER:-}" ] && [ -n "${GIT_PASS:-}" ] && [[ "${RESOLVED_SDK_URL}" == http* ]]; then
+            AUTH_B64=$(printf '%s:%s' "${GIT_USER}" "${GIT_PASS}" | base64 -w0)
+            git -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
+            git -C "${SDK_DIR}" -c "http.extraheader=AUTHORIZATION: basic ${AUTH_B64}" sparse-checkout set runtime/unified-runtime
+        else
+            git clone --depth 1 --filter=blob:none --sparse "${RESOLVED_SDK_URL}" "${SDK_DIR}"
+            git -C "${SDK_DIR}" sparse-checkout set runtime/unified-runtime
+        fi
+    fi
+fi
+
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e PIP_INDEX_URL="${PIP_INDEX_URL}" -e PIP_CACHE_DIR="${CACHE_DIR}/pip" -e VENV_DIR="${VENV_DIR}" -e SDK_DIR="${SDK_DIR}" -e REFRESH_VENV="${NEED_SDK_REFRESH}" -e INSTALL_HEAVY_ML_DEPS="${INSTALL_HEAVY_ML_DEPS:-false}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
 if [ "${REFRESH_VENV}" = "true" ] || [ ! -x "${VENV_DIR}/bin/aegis-op" ]; then
     if [ ! -x "${VENV_DIR}/bin/python" ]; then
         python3 -m venv "${VENV_DIR}"
     fi
-    "${VENV_DIR}/bin/pip" install --upgrade pip wheel
+    "${VENV_DIR}/bin/pip" install --upgrade pip wheel setuptools cython
     "${VENV_DIR}/bin/pip" install --upgrade pyyaml pytest pydantic
     "${VENV_DIR}/bin/pip" install --upgrade "${SDK_DIR}/runtime/unified-runtime"
 fi
@@ -283,15 +317,19 @@ set -euo pipefail
 VENV_DIR="${JENKINS_HOME:-/var/jenkins_home}/cache/aegis-operators-venv"
 rm -rf dist
 mkdir -p dist
+PACK_IMG="${PYTHON_IMAGE}"
+if [ "${COMPILE_MODE:-so}" = "so" ]; then
+    PACK_IMG="${BUILDER_IMAGE}"
+fi
 PULL_FLAG=""
-if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
-docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -e PACK_BUNDLE="${PACK_BUNDLE:-true}" -e BUILD_NUMBER="${BUILD_NUMBER:-0}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+if docker image inspect "${PACK_IMG}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -e PACK_BUNDLE="${PACK_BUNDLE:-true}" -e COMPILE_MODE="${COMPILE_MODE:-so}" -e BUILD_NUMBER="${BUILD_NUMBER:-0}" -w "${WORKSPACE}" "${PACK_IMG}" bash -s <<'EOF'
 set -euo pipefail
 BUNDLE_FLAGS=""
 if [ "${PACK_BUNDLE}" = "true" ]; then
     BUNDLE_FLAGS="--bundle --bundle-name aegis-operators-bundle-b${BUILD_NUMBER}.zip"
 fi
-"${VENV_DIR}/bin/python" scripts/pack.py --format "${ARCHIVE_FORMAT}" --out-dir dist ${BUNDLE_FLAGS} ${RESOLVED_OPERATORS}
+"${VENV_DIR}/bin/python" scripts/pack.py --format "${ARCHIVE_FORMAT}" --compile "${COMPILE_MODE}" --out-dir dist ${BUNDLE_FLAGS} ${RESOLVED_OPERATORS}
 EOF
 (cd dist && sha256sum * > SHA256SUMS.txt)
 cat dist/SHA256SUMS.txt
