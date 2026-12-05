@@ -43,6 +43,7 @@ pipeline {
             defaultValue: false,
             description: '是否安装 ultralytics / onnxruntime / opencv 等重型依赖'
         )
+<<<<<<< HEAD
         string(
             name: 'PIP_INDEX_URL',
             defaultValue: 'https://pypi.tuna.tsinghua.edu.cn/simple',
@@ -52,6 +53,12 @@ pipeline {
             name: 'DOCKER_REGISTRY_MIRROR',
             defaultValue: 'docker.1ms.run',
             description: 'Docker 镜像加速前缀（仅本地无缓存时使用，失败自动回退默认源；留空则走宿主机 daemon.json）'
+=======
+        booleanParam(
+            name: 'PACK_BUNDLE',
+            defaultValue: true,
+            description: '打包 ≥ 2 个算子时，额外生成一个一键批量导入合包（aegis-operators-bundle-b<构建号>.zip）'
+>>>>>>> 9a2762b (feat(ci): add combined operator bundle packing and batch upload script)
         )
     }
 
@@ -280,9 +287,13 @@ rm -rf dist
 mkdir -p dist
 PULL_FLAG=""
 if docker image inspect "${PYTHON_IMAGE}" >/dev/null 2>&1; then PULL_FLAG="--pull=never"; fi
-docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
+docker run --rm -i ${PULL_FLAG} --volumes-from "$(hostname)" -u "$(id -u):$(id -g)" -e HOME=/tmp -e VENV_DIR="${VENV_DIR}" -e RESOLVED_OPERATORS="${RESOLVED_OPERATORS}" -e ARCHIVE_FORMAT="${ARCHIVE_FORMAT:-zip}" -e PACK_BUNDLE="${PACK_BUNDLE:-true}" -e BUILD_NUMBER="${BUILD_NUMBER:-0}" -w "${WORKSPACE}" "${PYTHON_IMAGE}" bash -s <<'EOF'
 set -euo pipefail
-"${VENV_DIR}/bin/python" scripts/pack.py --format "${ARCHIVE_FORMAT}" --out-dir dist ${RESOLVED_OPERATORS}
+BUNDLE_FLAGS=""
+if [ "${PACK_BUNDLE}" = "true" ]; then
+    BUNDLE_FLAGS="--bundle --bundle-name aegis-operators-bundle-b${BUILD_NUMBER}.zip"
+fi
+"${VENV_DIR}/bin/python" scripts/pack.py --format "${ARCHIVE_FORMAT}" --out-dir dist ${BUNDLE_FLAGS} ${RESOLVED_OPERATORS}
 EOF
 (cd dist && sha256sum * > SHA256SUMS.txt)
 cat dist/SHA256SUMS.txt

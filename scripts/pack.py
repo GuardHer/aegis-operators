@@ -4,8 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
+
+import yaml
 
 from aegis_runtime.contract.manifest import pack_operator, validate_archive, validate_operator_dir
 from aegis_runtime.contract.schema import generate_manifest_for_dir
@@ -57,6 +63,42 @@ def discover_operators(names: list[str] | None) -> list[Path]:
     return dirs
 
 
+def create_bundle(packed_items: list[dict[str, Any]], out_path: Path) -> tuple[Path, str]:
+    """Combine multiple packed operator archives into a single ZIP_STORED bundle with bundle.yaml."""
+    bundle_meta = {
+        "schema_version": "1.0",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "packages": [
+            {
+                "filename": item["path"].name,
+                "operator_key": item["operator_key"],
+                "name": item["name"],
+                "version": item["version"],
+                "role": item["role"],
+                "arch": item["arch"],
+                "accelerator": item["accelerator"],
+                "sha256": item["sha256"],
+                "size_bytes": item["size_bytes"],
+            }
+            for item in packed_items
+        ],
+    }
+    bundle_yaml = yaml.safe_dump(bundle_meta, sort_keys=False, allow_unicode=True).encode("utf-8")
+
+    # Use ZIP_STORED so inner .zip/.tar.gz archives are not re-compressed (sub-second bundling).
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("bundle.yaml", bundle_yaml)
+        for item in packed_items:
+            p: Path = item["path"]
+            zf.write(p, arcname=p.name)
+
+    h = hashlib.sha256()
+    with out_path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return out_path, h.hexdigest()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate and pack AegisVision operators.")
     parser.add_argument(
@@ -81,6 +123,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Regenerate operator.yaml from @operator_spec before validating and packing",
     )
+    parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="Also generate a combined multi-operator bundle .zip when packing >= 2 operators",
+    )
+    parser.add_argument(
+        "--bundle-name",
+        default="aegis-operators-bundle.zip",
+        help="Filename for the combined bundle inside --out-dir (default: aegis-operators-bundle.zip)",
+    )
     args = parser.parse_args(argv)
 
     op_dirs = discover_operators(args.operators or None)
@@ -90,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     ext = ".zip" if args.format == "zip" else ".aegisop.tar.gz"
+    packed_items: list[dict[str, Any]] = []
 
     for op_dir in op_dirs:
         if args.gen_manifest:
@@ -99,7 +152,27 @@ def main(argv: list[str] | None = None) -> int:
         packed, sha = pack_operator(op_dir, out_path)
         validate_archive(packed)
         rel = op_dir.relative_to(OPERATORS_DIR).as_posix()
+        packed_items.append(
+            {
+                "path": packed,
+                "operator_key": manifest.operator_key,
+                "name": manifest.name,
+                "version": manifest.version,
+                "role": manifest.role,
+                "arch": manifest.arch,
+                "accelerator": manifest.accelerator,
+                "sha256": sha,
+                "size_bytes": packed.stat().st_size,
+            }
+        )
         print(f"OK  {manifest.operator_key}@{manifest.version} ({manifest.role}, {rel}) -> {packed.name}  sha256={sha[:12]}...")
+
+    if args.bundle and len(packed_items) >= 2:
+        bundle_name = args.bundle_name
+        if not bundle_name.endswith(".zip"):
+            bundle_name += ".zip"
+        bundle_path, bundle_sha = create_bundle(packed_items, args.out_dir / bundle_name)
+        print(f"BUNDLE ({len(packed_items)} operators) -> {bundle_path.name}  sha256={bundle_sha[:12]}...")
 
     print(f"\nPacked {len(op_dirs)} operator(s) into {args.out_dir}")
     return 0
