@@ -43,7 +43,6 @@ pipeline {
             defaultValue: false,
             description: '是否安装 ultralytics / onnxruntime / opencv 等重型依赖'
         )
-<<<<<<< HEAD
         string(
             name: 'PIP_INDEX_URL',
             defaultValue: 'https://pypi.tuna.tsinghua.edu.cn/simple',
@@ -53,12 +52,11 @@ pipeline {
             name: 'DOCKER_REGISTRY_MIRROR',
             defaultValue: 'docker.1ms.run',
             description: 'Docker 镜像加速前缀（仅本地无缓存时使用，失败自动回退默认源；留空则走宿主机 daemon.json）'
-=======
+        )
         booleanParam(
             name: 'PACK_BUNDLE',
             defaultValue: true,
             description: '打包 ≥ 2 个算子时，额外生成一个一键批量导入合包（aegis-operators-bundle-b<构建号>.zip）'
->>>>>>> 9a2762b (feat(ci): add combined operator bundle packing and batch upload script)
         )
     }
 
